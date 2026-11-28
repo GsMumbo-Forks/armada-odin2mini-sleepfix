@@ -25,6 +25,8 @@ env:
   UPSTREAM_IMAGE: ghcr.io/armada-os/armada:beta
   UPSTREAM_REPO: armada-os/armada
   PR_COMMIT: dd70b28d219f24a187cc9a9967d608f5b6e3b2d1
+  TOOLS_FIX_COMMIT: 142504a06d0927928ed290b7798673528d6e5df2
+  TOOLS_FIX_PATCH: 0000-tools-linux-types.h-Add-128-bit-integer-types-for-arm64-UAPI-structures.patch
   PR_PATCHES: >-
     0058a-backlight-odin2mini-power-down-across-system-suspend.patch
     0059a-input-hynitron-cstxxx-power-down-across-system-suspend.patch
@@ -85,6 +87,9 @@ jobs:
           for p in ${PR_PATCHES}; do
             git -C armada show "${PR_COMMIT}:packages/kernel/patches/${p}" > "fix/patches/${p}"
           done
+          # Host-tools fix (__u128 in kernel-headers >= 7.3), from upstream main.
+          git -C armada fetch --depth 1 origin "${TOOLS_FIX_COMMIT}"
+          git -C armada show "${TOOLS_FIX_COMMIT}:packages/kernel/patches/${TOOLS_FIX_PATCH}" > "fix/patches/${TOOLS_FIX_PATCH}"
           (cd fix/patches && sha256sum -c ../patches.sha256)
 
       - name: Apply the sleep fix patches
