@@ -23,4 +23,8 @@ for p in "$here"/patches/*.patch; do
 done
 insert_after 0058_AYN-Odin2-Mini--backlight.patch 0058a-backlight-odin2mini-power-down-across-system-suspend.patch
 insert_after 0059_AYN-Odin2-Mini--hynitron--cstxxx.patch 0059a-input-hynitron-cstxxx-power-down-across-system-suspend.patch
-grep -nE '^005[89]' "$series"
+# Host-tools fix for kernel-headers >= 7.3 on aarch64 builders (upstream
+# carries it after dfed5d6; harmless if already present).
+n=0000-tools-linux-types.h-Add-128-bit-integer-types-for-arm64-UAPI-structures.patch
+grep -qxF "$n" "$series" || echo "$n" >> "$series"
+grep -nE '^005[89]|^0000-tools' "$series"
