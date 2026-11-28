@@ -1,0 +1,160 @@
+name: Build Odin 2 Mini sleep-fix image
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if upstream has not changed
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ["patches.sha256", "image/**", "apply-patches.sh", ".github/workflows/build.yml"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_IMAGE: ghcr.io/armada-os/armada:beta
+  UPSTREAM_REPO: armada-os/armada
+  PR_COMMIT: dd70b28d219f24a187cc9a9967d608f5b6e3b2d1
+  PR_PATCHES: >-
+    0058a-backlight-odin2mini-power-down-across-system-suspend.patch
+    0059a-input-hynitron-cstxxx-power-down-across-system-suspend.patch
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      digest: ${{ steps.check.outputs.digest }}
+      revision: ${{ steps.check.outputs.revision }}
+      version: ${{ steps.check.outputs.version }}
+      image: ${{ steps.check.outputs.image }}
+    steps:
+      - id: check
+        env:
+          FORCE: ${{ inputs.force || github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          up="$(skopeo inspect --override-arch arm64 --override-os linux "docker://${UPSTREAM_IMAGE}")"
+          digest="$(jq -r .Digest <<<"$up")"
+          revision="$(jq -r '.Labels["org.opencontainers.image.revision"]' <<<"$up")"
+          version="$(jq -r '.Labels["org.opencontainers.image.version"]' <<<"$up")"
+          ours="$(skopeo inspect --creds "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" "docker://${image}:beta" 2>/dev/null | jq -r '.Labels["armada.upstream.digest"] // ""' || true)"
+          build=false
+          if [ "$FORCE" = true ] || [ "$ours" != "$digest" ]; then build=true; fi
+          echo "upstream ${version} ${digest} (rev ${revision}); ours built from: ${ours:-none}; build=${build}"
+          {
+            echo "build=${build}"; echo "digest=${digest}"; echo "revision=${revision}"
+            echo "version=${version}"; echo "image=${image}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Upstream \`${version}\`, ours from \`${ours:-none}\`, build: **${build}**" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 340
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: fix
+
+      - name: Check out upstream Armada at the beta image's revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.check.outputs.revision }}
+          path: armada
+
+      - name: Fetch the PR #731 patches (pinned commit, checksummed)
+        run: |
+          set -euo pipefail
+          git -C armada fetch --depth 1 origin "${PR_COMMIT}"
+          mkdir -p fix/patches
+          for p in ${PR_PATCHES}; do
+            git -C armada show "${PR_COMMIT}:packages/kernel/patches/${p}" > "fix/patches/${p}"
+          done
+          (cd fix/patches && sha256sum -c ../patches.sha256)
+
+      - name: Apply the sleep fix patches
+        run: bash fix/apply-patches.sh armada
+
+      - name: Install container tools
+        run: |
+          set -euxo pipefail
+          need=""
+          for t in buildah skopeo podman; do command -v "$t" >/dev/null || need="$need $t"; done
+          command -v runc >/dev/null || need="$need runc"
+          [ -z "$need" ] || { sudo apt-get update && sudo apt-get install -y $need; }
+          mkdir -p ~/.config/containers
+          printf '[engine]\nruntime = "runc"\n' > ~/.config/containers/containers.conf
+
+      - name: Resolve builder image
+        run: |
+          set -euo pipefail
+          source armada/packages/toolchain.env
+          source armada/packages/mesa-x86/BASE.env
+          echo "BUILDER_IMAGE=${BUILDER_IMAGE}" >> "$GITHUB_ENV"
+          echo "GUEST_BUILDER_IMAGE=${GUEST_BUILDER_IMAGE}" >> "$GITHUB_ENV"
+
+      - name: Locate buildah cache mounts
+        id: cachedir
+        run: echo "dir=/var/tmp/buildah-cache-$(id -u)" >> "$GITHUB_OUTPUT"
+
+      - name: ccache
+        uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v4.2.3
+        with:
+          path: ${{ steps.cachedir.outputs.dir }}
+          key: ccache-kernel-${{ hashFiles('armada/packages/toolchain.env') }}-${{ hashFiles('armada/packages/kernel/**') }}
+          restore-keys: |
+            ccache-kernel-${{ hashFiles('armada/packages/toolchain.env') }}-
+
+      - name: Build patched kernel
+        run: |
+          set -euxo pipefail
+          buildah build \
+            -f armada/packages/Containerfile \
+            --target out-kernel \
+            --layers \
+            --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
+            --build-arg "GUEST_BUILDER_IMAGE=${GUEST_BUILDER_IMAGE}" \
+            -t localhost/sleepfix-kernel:latest \
+            armada/packages/
+
+      - name: Build image
+        env:
+          DIGEST: ${{ needs.check.outputs.digest }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euxo pipefail
+          cp armada/build_files/55-generate-initramfs.sh fix/image/
+          buildah build \
+            -f fix/image/Containerfile \
+            --build-arg "BASE_IMAGE=${UPSTREAM_IMAGE%:*}@${DIGEST}" \
+            --build-arg "KERNEL_IMAGE=localhost/sleepfix-kernel:latest" \
+            --build-arg "UPSTREAM_DIGEST=${DIGEST}" \
+            --build-arg "UPSTREAM_VERSION=${VERSION}" \
+            -t localhost/sleepfix:latest \
+            fix/image/
+
+      - name: Push
+        env:
+          IMAGE: ${{ needs.check.outputs.image }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euxo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | buildah login -u "${{ github.actor }}" --password-stdin ghcr.io
+          buildah push localhost/sleepfix:latest "docker://${IMAGE}:${VERSION}"
+          buildah push localhost/sleepfix:latest "docker://${IMAGE}:beta"
+          echo "Pushed \`${IMAGE}:beta\` (\`${VERSION}\` + sleep fix)" >> "$GITHUB_STEP_SUMMARY"
