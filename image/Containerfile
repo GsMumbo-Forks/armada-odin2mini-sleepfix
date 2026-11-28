@@ -1,0 +1,20 @@
+# Stock Armada with only the kernel swapped for one carrying the Odin 2 Mini
+# sleep fix. Everything else is the upstream image, byte for byte.
+ARG BASE_IMAGE=ghcr.io/armada-os/armada:beta
+ARG KERNEL_IMAGE
+
+FROM ${KERNEL_IMAGE} AS kernel
+
+FROM ${BASE_IMAGE}
+ARG UPSTREAM_DIGEST=unknown
+ARG UPSTREAM_VERSION=unknown
+LABEL org.opencontainers.image.version="${UPSTREAM_VERSION}+odin2mini-sleepfix" \
+      armada.upstream.digest="${UPSTREAM_DIGEST}" \
+      armada.upstream.version="${UPSTREAM_VERSION}"
+
+RUN --mount=type=bind,from=kernel,source=/kernel,target=/packages/kernel \
+    --mount=type=bind,source=.,target=/ctx \
+    --mount=type=tmpfs,dst=/tmp \
+    bash /ctx/install-kernel.sh
+
+RUN bootc container lint
