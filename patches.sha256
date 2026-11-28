@@ -1,2 +1,3 @@
 779f53527286bf7ec4996e0564547d82a029ad9f888de28b643031efd7a3d328  0058a-backlight-odin2mini-power-down-across-system-suspend.patch
 f5b399989aeb1565c3300d418a35d78493b2eb10e1dc3a20572328fae9c19b85  0059a-input-hynitron-cstxxx-power-down-across-system-suspend.patch
+30b45a34e029aee8cd57123300a83ab1dfe473cb6c88d87ad1b3cccd891e0648  0000-tools-linux-types.h-Add-128-bit-integer-types-for-arm64-UAPI-structures.patch
