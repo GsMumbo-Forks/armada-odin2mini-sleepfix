@@ -28,3 +28,24 @@ insert_after 0059_AYN-Odin2-Mini--hynitron--cstxxx.patch 0059a-input-hynitron-cs
 n=0000-tools-linux-types.h-Add-128-bit-integer-types-for-arm64-UAPI-structures.patch
 grep -qxF "$n" "$series" || echo "$n" >> "$series"
 grep -nE '^005[89]|^0000-tools' "$series"
+
+# The pinned Fedora builder ships libzstd 1.6.0 but dnf installs the zstd CLI
+# at 1.5.7, which refuses to run against the newer library. Make them match
+# before the tarball is compressed.
+bsh="$kdir/build.sh"
+if ! grep -q 'sleepfix: zstd' "$bsh"; then
+    python3 - "$bsh" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+anchor = "    findutils diffutils gawk grep sed coreutils hostname gzip tar ccache kmod\n"
+assert anchor in s, "dnf install line not found in kernel build.sh"
+fix = '''# sleepfix: zstd CLI and libzstd must be the same version
+lv="$(rpm -q --qf '%{VERSION}-%{RELEASE}' libzstd)"
+if [ "$(rpm -q --qf '%{VERSION}-%{RELEASE}' zstd)" != "$lv" ]; then
+    dnf -y install "zstd-${lv}" || dnf -y distro-sync zstd libzstd
+fi
+zstd -V
+'''
+open(p, "w").write(s.replace(anchor, anchor + fix, 1))
+PY
+fi
